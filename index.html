@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Excel Viewer</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f7f5,#10201b);--card:light-dark(#fff,#172b25);--ink:light-dark(#14261f,#e6f2ec);--line:light-dark(#d5e3dc,#2c473d);--green:#146c4a;--band:light-dark(#eef6f2,#1c342c)}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--green);color:#fff;padding:20px}
+h1{margin:0;font-size:1.5rem}
+main{padding:16px;max-width:1200px;margin:auto}
+#drop{display:block;border:2px dashed var(--green);border-radius:10px;padding:24px;text-align:center;background:var(--card);cursor:pointer}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+input,select,button{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+button{cursor:pointer}
+#search{flex:1;min-width:200px}
+.wrap{overflow:auto;max-height:70vh;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+table{border-collapse:collapse;width:100%}
+th,td{padding:9px 12px;text-align:left;white-space:nowrap;border-bottom:1px solid var(--line)}
+thead{position:sticky;top:0;background:var(--card)}
+th button{border:0;padding:0;font-weight:700;background:none}
+th input,th select{display:block;width:100%;min-width:100px;margin-top:6px;padding:4px;font-size:.85rem}
+tbody tr:nth-child(even){background:var(--band)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><h1>Excel Viewer</h1>Upload a file, then search, filter and sort it.</header>
+<main>
+<label id="drop">Click or drop an Excel/CSV file here
+  <input id="file" type="file" accept=".xlsx,.xls,.csv" hidden>
+</label>
+<p id="msg" role="status"></p>
+<section id="app" hidden>
+  <div class="bar">
+    <select id="sheet" aria-label="Sheet"></select>
+    <input id="search" type="search" placeholder="Search all columns">
+    <button id="reset">Clear filters</button>
+    <button id="export">Download results</button>
+    <button id="remove">Remove data</button>
+  </div>
+  <div class="wrap"><table><thead></thead><tbody></tbody></table></div>
+  <div class="bar"><button id="prev">Previous</button><button id="next">Next</button><span id="info"></span></div>
+</section>
+</main>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const KEY = 'excelViewer', SIZE = 50;
+let book = {}, head = [], rows = [], view = [], filters = [], page = 0, sort = null;
+
+function el(tag, text) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; }
+
+async function load(file) {
+  if (!file) return;
+  try {
+    const wb = XLSX.read(await file.arrayBuffer());
+    book = {};
+    wb.SheetNames.forEach(n => book[n] = XLSX.utils.sheet_to_json(wb.Sheets[n], {header:1, raw:false, defval:'', blankrows:false}));
+    let saved = true;
+    try { localStorage.setItem(KEY, JSON.stringify(book)); }
+    catch { saved = false; try { localStorage.removeItem(KEY); } catch {} }
+    start();
+    $('#msg').textContent = file.name + (saved ? ' loaded and saved in this browser.' : ' loaded. Too large to save, so upload again next visit.');
+  } catch { $('#msg').textContent = 'Could not read that file. Try an .xlsx, .xls or .csv file.'; }
+}
+
+function start() {
+  $('#sheet').replaceChildren(...Object.keys(book).map(n => el('option', n)));
+  $('#app').hidden = false;
+  openSheet();
+}
+
+function openSheet() {
+  const data = book[$('#sheet').value] || [];
+  const width = data.reduce((m, r) => Math.max(m, r.length), 0);
+  head = Array.from({length: width}, (_, i) => data[0]?.[i] || 'Column ' + (i + 1));
+  rows = data.slice(1);
+  sort = null;
+  build();
+}
+
+function build() {
+  filters = head.map(() => '');
+  $('#search').value = '';
+  const tr = el('tr');
+  head.forEach((name, i) => {
+    const th = el('th'), btn = el('button', name + ' ↕');
+    btn.onclick = () => { sort = {i, dir: sort?.i === i ? -sort.dir : 1}; apply(); };
+    const values = [...new Set(rows.map(r => r[i] ?? '').filter(v => v !== ''))];
+    const pick = values.length <= 25;
+    const f = el(pick ? 'select' : 'input');
+    if (pick) f.append(new Option('All', ''), ...values.sort().map(v => new Option(v, v)));
+    else f.placeholder = 'Filter';
+    f.setAttribute('aria-label', 'Filter ' + name);
+    f.oninput = () => { filters[i] = pick ? f.value : f.value.toLowerCase(); f.dataset.exact = pick; apply(); };
+    th.append(btn, f);
+    tr.append(th);
+  });
+  $('thead').replaceChildren(tr);
+  apply();
+}
+
+function apply() {
+  const q = $('#search').value.toLowerCase();
+  const controls = document.querySelectorAll('th input, th select');
+  view = rows.filter(r =>
+    (!q || r.some(c => String(c).toLowerCase().includes(q))) &&
+    filters.every((f, i) => !f || (controls[i].tagName === 'SELECT' ? r[i] === f : String(r[i] ?? '').toLowerCase().includes(f))));
+  if (sort) view.sort((a, b) => sort.dir * String(a[sort.i] ?? '').localeCompare(String(b[sort.i] ?? ''), undefined, {numeric: true}));
+  page = 0;
+  draw();
+}
+
+function draw() {
+  $('tbody').replaceChildren(...view.slice(page * SIZE, (page + 1) * SIZE).map(r => {
+    const tr = el('tr');
+    tr.append(...head.map((_, i) => el('td', r[i] ?? '')));
+    return tr;
+  }));
+  const pages = Math.max(1, Math.ceil(view.length / SIZE));
+  $('#info').textContent = `${view.length} of ${rows.length} rows, page ${page + 1} of ${pages}`;
+  $('#prev').disabled = page === 0;
+  $('#next').disabled = page >= pages - 1;
+}
+
+$('#file').onchange = e => { load(e.target.files[0]); e.target.value = ''; };
+$('#drop').ondragover = e => e.preventDefault();
+$('#drop').ondrop = e => { e.preventDefault(); load(e.dataTransfer.files[0]); };
+$('#sheet').onchange = openSheet;
+$('#search').oninput = apply;
+$('#reset').onclick = build;
+$('#prev').onclick = () => { page--; draw(); };
+$('#next').onclick = () => { page++; draw(); };
+$('#export').onclick = () => {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([head, ...view]), 'Results');
+  XLSX.writeFile(wb, 'results.xlsx');
+};
+$('#remove').onclick = () => {
+  try { localStorage.removeItem(KEY); } catch {}
+  book = {}; $('#app').hidden = true; $('#msg').textContent = 'Data removed from this browser.';
+};
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) { book = s; start(); } } catch {}
+</script>
+</body>
+</html>
